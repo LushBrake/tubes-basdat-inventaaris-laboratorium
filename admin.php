@@ -1,0 +1,309 @@
+<?php
+declare(strict_types=1);
+require __DIR__ . '/config.php';
+require_admin();
+
+$pdo = db();
+$action = (string) ($_GET['action'] ?? '');
+$id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
+$notice = '';
+$error = '';
+$lookups = [
+    'lokasi' => $pdo->query('SELECT l.id_lokasi AS id, l.nama_lokasi, r.nama_ruangan, lab.nama_laboratorium FROM lokasi_penyimpanan l JOIN ruangan r ON r.id_ruangan = l.id_ruangan JOIN laboratorium lab ON lab.id_laboratorium = r.id_laboratorium ORDER BY lab.nama_laboratorium, r.nama_ruangan, l.nama_lokasi')->fetchAll(),
+    'kategori' => $pdo->query('SELECT id_kategori AS id, nama_kategori FROM kategori_barang GROUP BY id_kategori, nama_kategori ORDER BY nama_kategori')->fetchAll(),
+    'subkategori' => $pdo->query('SELECT id_subkategori AS id, id_kategori, nama_subkategori FROM subkategori_barang GROUP BY id_subkategori, id_kategori, nama_subkategori ORDER BY nama_subkategori')->fetchAll(),
+    'merek' => $pdo->query('SELECT id_merek AS id, nama_merek FROM merek GROUP BY id_merek, nama_merek ORDER BY nama_merek')->fetchAll(),
+    'model' => $pdo->query('SELECT id_model AS id, id_merek, nama_model FROM model_barang GROUP BY id_model, id_merek, nama_model ORDER BY nama_model')->fetchAll(),
+    'kondisi' => $pdo->query('SELECT id_kondisi AS id, nama_kondisi FROM kondisi_barang ORDER BY id_kondisi')->fetchAll(),
+    'status' => $pdo->query('SELECT id_status AS id, nama_status FROM status_barang ORDER BY id_status')->fetchAll(),
+];
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    verify_csrf();
+    $postedAction = (string) ($_POST['form_action'] ?? '');
+    if ($postedAction === 'delete') {
+        $deleteId = filter_var($_POST['id_barang'] ?? null, FILTER_VALIDATE_INT);
+        if (!$deleteId || $deleteId < 1) {
+            $error = 'ID barang tidak valid.';
+        } else {
+            try {
+                $delete = $pdo->prepare('DELETE FROM barang WHERE id_barang = :id');
+                $delete->execute(['id' => $deleteId]);
+                $_SESSION['flash'] = $delete->rowCount() ? 'Barang berhasil dihapus.' : 'Barang tidak ditemukan.';
+                redirect('admin.php');
+            } catch (PDOException $exception) {
+                if ($exception->getCode() === '23000') {
+                    $error = 'Barang tidak dapat dihapus karena masih terhubung dengan data pengadaan, perawatan, atau riwayat. Hapus data terkait terlebih dahulu.';
+                } else {
+                    $error = 'Barang gagal dihapus karena terjadi kesalahan database.';
+                }
+            }
+        }
+    } elseif ($postedAction === 'save') {
+        $form = [
+            'id_barang' => filter_var($_POST['id_barang'] ?? null, FILTER_VALIDATE_INT) ?: 0,
+            'id_lokasi' => filter_var($_POST['id_lokasi'] ?? null, FILTER_VALIDATE_INT) ?: 0,
+            'id_kategori' => filter_var($_POST['id_kategori'] ?? null, FILTER_VALIDATE_INT) ?: 0,
+            'id_subkategori' => filter_var($_POST['id_subkategori'] ?? null, FILTER_VALIDATE_INT) ?: 0,
+            'id_merek' => filter_var($_POST['id_merek'] ?? null, FILTER_VALIDATE_INT) ?: 0,
+            'id_model' => filter_var($_POST['id_model'] ?? null, FILTER_VALIDATE_INT) ?: 0,
+            'id_kondisi' => filter_var($_POST['id_kondisi'] ?? null, FILTER_VALIDATE_INT) ?: 0,
+            'id_status' => filter_var($_POST['id_status'] ?? null, FILTER_VALIDATE_INT) ?: 0,
+            'kode_inventaris' => trim((string) ($_POST['kode_inventaris'] ?? '')),
+            'nama_barang' => trim((string) ($_POST['nama_barang'] ?? '')),
+            'nomor_seri' => trim((string) ($_POST['nomor_seri'] ?? '')),
+            'tanggal_perolehan' => trim((string) ($_POST['tanggal_perolehan'] ?? '')),
+            'nilai_perolehan' => trim((string) ($_POST['nilai_perolehan'] ?? '0')),
+            'prosesor' => trim((string) ($_POST['prosesor'] ?? '')),
+            'ram' => trim((string) ($_POST['ram'] ?? '')),
+            'kapasitas_penyimpanan' => trim((string) ($_POST['kapasitas_penyimpanan'] ?? '')),
+            'ukuran_layar' => trim((string) ($_POST['ukuran_layar'] ?? '')),
+            'keterangan' => trim((string) ($_POST['keterangan'] ?? '')),
+        ];
+        $date = DateTime::createFromFormat('!Y-m-d', $form['tanggal_perolehan']);
+        $dateErrors = DateTime::getLastErrors();
+        $validDate = $date && ($dateErrors === false || ($dateErrors['warning_count'] === 0 && $dateErrors['error_count'] === 0)) && $date->format('Y-m-d') === $form['tanggal_perolehan'];
+        if ($form['nama_barang'] === '' || $form['kode_inventaris'] === '' || !$validDate || !is_numeric($form['nilai_perolehan']) || (float) $form['nilai_perolehan'] < 0) {
+            $error = 'Nama, kode inventaris, tanggal perolehan, dan nilai barang harus diisi dengan benar.';
+        } elseif (in_array(0, [$form['id_lokasi'], $form['id_kategori'], $form['id_subkategori'], $form['id_merek'], $form['id_model'], $form['id_kondisi'], $form['id_status']], true)) {
+            $error = 'Pilih lokasi, kategori, subkategori, merek, model, kondisi, dan status barang.';
+        } else {
+            $subCategory = $pdo->prepare('SELECT COUNT(*) FROM subkategori_barang WHERE id_subkategori = :sub AND id_kategori = :category');
+            $subCategory->execute(['sub' => $form['id_subkategori'], 'category' => $form['id_kategori']]);
+            $brandModel = $pdo->prepare('SELECT COUNT(*) FROM model_barang WHERE id_model = :model AND id_merek = :brand');
+            $brandModel->execute(['model' => $form['id_model'], 'brand' => $form['id_merek']]);
+            if (!(int) $subCategory->fetchColumn() || !(int) $brandModel->fetchColumn()) {
+                $error = 'Subkategori atau model tidak sesuai dengan kategori atau merek yang dipilih.';
+            } else {
+                try {
+                    $pdo->beginTransaction();
+                    $values = [
+                        'id_lokasi' => $form['id_lokasi'],
+                        'id_kategori' => $form['id_kategori'],
+                        'id_subkategori' => $form['id_subkategori'],
+                        'id_merek' => $form['id_merek'],
+                        'id_model' => $form['id_model'],
+                        'id_kondisi' => $form['id_kondisi'],
+                        'id_status' => $form['id_status'],
+                        'kode_inventaris' => $form['kode_inventaris'],
+                        'nama_barang' => $form['nama_barang'],
+                        'nomor_seri' => $form['nomor_seri'] !== '' ? $form['nomor_seri'] : null,
+                        'tanggal_perolehan' => $form['tanggal_perolehan'],
+                        'nilai_perolehan' => $form['nilai_perolehan'],
+                    ];
+                    $specValues = [
+                        'prosesor' => $form['prosesor'] ?: null,
+                        'ram' => $form['ram'] ?: null,
+                        'kapasitas_penyimpanan' => $form['kapasitas_penyimpanan'] ?: null,
+                        'ukuran_layar' => $form['ukuran_layar'] ?: null,
+                        'keterangan' => $form['keterangan'] ?: null,
+                    ];
+                    if ($form['id_barang'] > 0) {
+                        $current = $pdo->prepare('SELECT id_spesifikasi FROM barang WHERE id_barang = :id');
+                        $current->execute(['id' => $form['id_barang']]);
+                        $specId = $current->fetchColumn();
+                        if (!$specId) {
+                            throw new PDOException('Barang yang akan diperbarui tidak ditemukan.');
+                        }
+                        $updateSpec = $pdo->prepare('UPDATE spesifikasi_barang SET prosesor=:prosesor, ram=:ram, kapasitas_penyimpanan=:kapasitas_penyimpanan, ukuran_layar=:ukuran_layar, keterangan=:keterangan WHERE id_spesifikasi=:id');
+                        $updateSpec->execute($specValues + ['id' => $specId]);
+                        $values['id_spesifikasi'] = $specId;
+                        $updateItem = $pdo->prepare('UPDATE barang SET id_lokasi=:id_lokasi, id_kategori=:id_kategori, id_subkategori=:id_subkategori, id_merek=:id_merek, id_model=:id_model, id_spesifikasi=:id_spesifikasi, id_kondisi=:id_kondisi, id_status=:id_status, kode_inventaris=:kode_inventaris, nama_barang=:nama_barang, nomor_seri=:nomor_seri, tanggal_perolehan=:tanggal_perolehan, nilai_perolehan=:nilai_perolehan WHERE id_barang=:id_barang');
+                        $updateItem->execute($values + ['id_barang' => $form['id_barang']]);
+                    } else {
+                        $insertSpec = $pdo->prepare('INSERT INTO spesifikasi_barang (prosesor, ram, kapasitas_penyimpanan, ukuran_layar, keterangan) VALUES (:prosesor, :ram, :kapasitas_penyimpanan, :ukuran_layar, :keterangan)');
+                        $insertSpec->execute($specValues);
+                        $values['id_spesifikasi'] = (int) $pdo->lastInsertId();
+                        $insertItem = $pdo->prepare('INSERT INTO barang (id_lokasi, id_kategori, id_subkategori, id_merek, id_model, id_spesifikasi, id_kondisi, id_status, kode_inventaris, nama_barang, nomor_seri, tanggal_perolehan, nilai_perolehan) VALUES (:id_lokasi, :id_kategori, :id_subkategori, :id_merek, :id_model, :id_spesifikasi, :id_kondisi, :id_status, :kode_inventaris, :nama_barang, :nomor_seri, :tanggal_perolehan, :nilai_perolehan)');
+                        $insertItem->execute($values);
+                    }
+                    $pdo->commit();
+                    $_SESSION['flash'] = $form['id_barang'] > 0 ? 'Perubahan barang berhasil disimpan.' : 'Barang baru berhasil ditambahkan.';
+                    redirect('admin.php');
+                } catch (PDOException $exception) {
+                    if ($pdo->inTransaction()) {
+                        $pdo->rollBack();
+                    }
+                    if ($exception instanceof PDOException && $exception->getCode() === '23000') {
+                        $error = 'Kode inventaris sudah digunakan atau referensi data tidak valid.';
+                    } else {
+                        $error = 'Data barang gagal disimpan. Periksa kembali isian dan koneksi database.';
+                    }
+                }
+            }
+        }
+    }
+}
+
+if (isset($_SESSION['flash'])) {
+    $notice = (string) $_SESSION['flash'];
+    unset($_SESSION['flash']);
+}
+
+$editing = null;
+if ($action === 'edit' && $id && $id > 0) {
+    $editStatement = $pdo->prepare('SELECT b.*, s.prosesor, s.ram, s.kapasitas_penyimpanan, s.ukuran_layar, s.keterangan FROM barang b JOIN spesifikasi_barang s ON s.id_spesifikasi=b.id_spesifikasi WHERE b.id_barang=:id');
+    $editStatement->execute(['id' => $id]);
+    $editing = $editStatement->fetch();
+    if (!$editing) {
+        $error = 'Barang yang dipilih tidak ditemukan.';
+    }
+}
+$isForm = in_array($action, ['add', 'edit'], true) && ($action === 'add' || $editing);
+$items = $pdo->query('SELECT b.id_barang, b.kode_inventaris, b.nama_barang, k.nama_kategori, m.nama_merek, mo.nama_model, ko.nama_kondisi, st.nama_status FROM barang b JOIN kategori_barang k ON k.id_kategori=b.id_kategori JOIN merek m ON m.id_merek=b.id_merek JOIN model_barang mo ON mo.id_model=b.id_model JOIN kondisi_barang ko ON ko.id_kondisi=b.id_kondisi JOIN status_barang st ON st.id_status=b.id_status ORDER BY b.nama_barang, b.kode_inventaris')->fetchAll();
+
+function selected(mixed $current, mixed $option): string
+{
+    return (string) $current === (string) $option ? ' selected' : '';
+}
+
+$value = static function (string $key, mixed $fallback = '') use ($editing): string {
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST[$key])) {
+        return (string) $_POST[$key];
+    }
+    return (string) ($editing[$key] ?? $fallback);
+};
+?>
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Kelola Inventaris — InventarisLab</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body class="admin-page">
+<header class="topbar">
+    <a class="brand" href="index.php"><span class="brand-mark">IL</span><span>Inventaris<span class="brand-light">Lab</span></span></a>
+    <nav><a class="nav-link" href="index.php">Lihat katalog ↗</a><span class="admin-user"><?= e($_SESSION['admin_name'] ?? 'Admin') ?></span><form method="post" action="logout.php" class="inline-form"><input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>"><button class="button button-outline" type="submit">Keluar</button></form></nav>
+</header>
+<main class="admin-main">
+    <div class="admin-heading"><div><span class="eyebrow">DASHBOARD ADMIN</span><h1>Kelola inventaris</h1><p>Tambah, perbarui, dan pantau barang laboratorium.</p></div><?php if (!$isForm): ?><a href="admin.php?action=add" class="button button-primary">＋ Tambah barang</a><?php endif; ?></div>
+    <?php if ($notice !== ''): ?><div class="alert alert-success"><?= e($notice) ?></div><?php endif; ?>
+    <?php if ($error !== ''): ?><div class="alert alert-error" role="alert"><?= e($error) ?></div><?php endif; ?>
+    <?php if ($isForm): ?>
+        <section class="admin-panel form-panel">
+            <div class="panel-heading"><div><h2><?= $editing ? 'Edit barang' : 'Tambah barang baru' ?></h2><p>Lengkapi detail barang dan informasi spesifikasinya.</p></div><a class="text-link" href="admin.php">← Kembali ke daftar</a></div>
+            <form method="post" class="item-form">
+                <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
+                <input type="hidden" name="form_action" value="save">
+                <input type="hidden" name="id_barang" value="<?= (int) ($editing['id_barang'] ?? 0) ?>">
+                <h3>Informasi barang</h3>
+                <div class="form-grid">
+                    <label>Nama barang *<input name="nama_barang" maxlength="120" required value="<?= e($value('nama_barang')) ?>"></label>
+                    <label>Kode inventaris *<input name="kode_inventaris" maxlength="40" required value="<?= e($value('kode_inventaris')) ?>" placeholder="Contoh: INV-0021"></label>
+                    <label>Kategori *
+                        <select name="id_kategori" required data-filter-category>
+                            <option value="">Pilih kategori</option>
+                            <?php foreach ($lookups['kategori'] as $option): ?><option value="<?= (int) $option['id'] ?>"<?= selected($value('id_kategori'), $option['id']) ?>><?= e($option['nama_kategori']) ?></option><?php endforeach; ?>
+                        </select>
+                    </label>
+                    <label>Subkategori *
+                        <select name="id_subkategori" required data-filter-subcategory>
+                            <option value="">Pilih subkategori</option>
+                            <?php foreach ($lookups['subkategori'] as $option): ?><option value="<?= (int) $option['id'] ?>" data-category="<?= (int) $option['id_kategori'] ?>"<?= selected($value('id_subkategori'), $option['id']) ?>><?= e($option['nama_subkategori']) ?></option><?php endforeach; ?>
+                        </select>
+                    </label>
+                    <label>Merek *
+                        <select name="id_merek" required data-filter-brand>
+                            <option value="">Pilih merek</option>
+                            <?php foreach ($lookups['merek'] as $option): ?><option value="<?= (int) $option['id'] ?>"<?= selected($value('id_merek'), $option['id']) ?>><?= e($option['nama_merek']) ?></option><?php endforeach; ?>
+                        </select>
+                    </label>
+                    <label>Model *
+                        <select name="id_model" required data-filter-model>
+                            <option value="">Pilih model</option>
+                            <?php foreach ($lookups['model'] as $option): ?><option value="<?= (int) $option['id'] ?>" data-brand="<?= (int) $option['id_merek'] ?>"<?= selected($value('id_model'), $option['id']) ?>><?= e($option['nama_model']) ?></option><?php endforeach; ?>
+                        </select>
+                    </label>
+                    <label>Lokasi penyimpanan *
+                        <select name="id_lokasi" required>
+                            <option value="">Pilih lokasi</option>
+                            <?php foreach ($lookups['lokasi'] as $option): ?><option value="<?= (int) $option['id'] ?>"<?= selected($value('id_lokasi'), $option['id']) ?>><?= e($option['nama_laboratorium'] . ' / ' . $option['nama_ruangan'] . ' / ' . $option['nama_lokasi']) ?></option><?php endforeach; ?>
+                        </select>
+                    </label>
+                    <label>Kondisi *
+                        <select name="id_kondisi" required>
+                            <option value="">Pilih kondisi</option>
+                            <?php foreach ($lookups['kondisi'] as $option): ?><option value="<?= (int) $option['id'] ?>"<?= selected($value('id_kondisi'), $option['id']) ?>><?= e($option['nama_kondisi']) ?></option><?php endforeach; ?>
+                        </select>
+                    </label>
+                    <label>Status *
+                        <select name="id_status" required>
+                            <option value="">Pilih status</option>
+                            <?php foreach ($lookups['status'] as $option): ?><option value="<?= (int) $option['id'] ?>"<?= selected($value('id_status'), $option['id']) ?>><?= e($option['nama_status']) ?></option><?php endforeach; ?>
+                        </select>
+                    </label>
+                    <label>Nomor seri<input name="nomor_seri" maxlength="80" value="<?= e($value('nomor_seri')) ?>"></label>
+                    <label>Tanggal perolehan *<input type="date" name="tanggal_perolehan" required value="<?= e($value('tanggal_perolehan', date('Y-m-d'))) ?>"></label>
+                    <label>Nilai perolehan (Rp) *<input type="number" name="nilai_perolehan" min="0" step="0.01" required value="<?= e($value('nilai_perolehan', '0')) ?>"></label>
+                </div>
+                <h3 class="subheading">Spesifikasi <span>(opsional)</span></h3>
+                <div class="form-grid">
+                    <label>Prosesor<input name="prosesor" maxlength="100" value="<?= e($value('prosesor')) ?>"></label>
+                    <label>RAM<input name="ram" maxlength="50" value="<?= e($value('ram')) ?>" placeholder="Contoh: 8 GB"></label>
+                    <label>Kapasitas penyimpanan<input name="kapasitas_penyimpanan" maxlength="50" value="<?= e($value('kapasitas_penyimpanan')) ?>"></label>
+                    <label>Ukuran layar<input name="ukuran_layar" maxlength="30" value="<?= e($value('ukuran_layar')) ?>"></label>
+                    <label class="field-wide">Keterangan spesifikasi<textarea name="keterangan" rows="3"><?= e($value('keterangan')) ?></textarea></label>
+                </div>
+                <div class="form-actions"><a class="button button-outline" href="admin.php">Batal</a><button type="submit" class="button button-primary">Simpan barang</button></div>
+            </form>
+        </section>
+    <?php else: ?>
+        <section class="admin-panel">
+            <div class="panel-heading"><div><h2>Daftar barang</h2><p><?= count($items) ?> barang terdaftar dalam sistem</p></div><span class="table-badge">SEMUA BARANG</span></div>
+            <div class="table-wrap"><table><thead><tr><th>Barang</th><th>Kode inventaris</th><th>Kategori & merek</th><th>Kondisi</th><th>Status</th><th>Aksi</th></tr></thead><tbody>
+            <?php foreach ($items as $item): ?>
+                <tr><td><strong><?= e($item['nama_barang']) ?></strong></td><td><span class="code-chip"><?= e($item['kode_inventaris']) ?></span></td><td><?= e($item['nama_kategori']) ?><small class="table-sub"><?= e($item['nama_merek'] . ' ' . $item['nama_model']) ?></small></td><td><?= e($item['nama_kondisi']) ?></td><td><?= e($item['nama_status']) ?></td><td><div class="row-actions"><a class="action-link" href="admin.php?action=edit&id=<?= (int) $item['id_barang'] ?>">Edit</a><form method="post" onsubmit="return confirm('Hapus barang ini?');"><input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>"><input type="hidden" name="form_action" value="delete"><input type="hidden" name="id_barang" value="<?= (int) $item['id_barang'] ?>"><button class="action-link action-danger" type="submit">Hapus</button></form></div></td></tr>
+            <?php endforeach; ?>
+            <?php if (!$items): ?><tr><td colspan="6" class="table-empty">Belum ada barang. Tambahkan barang pertama Anda.</td></tr><?php endif; ?>
+            </tbody></table></div>
+        </section>
+    <?php endif; ?>
+</main>
+<script>
+(() => {
+    const category = document.querySelector('[data-filter-category]');
+    const subcategory = document.querySelector('[data-filter-subcategory]');
+    const brand = document.querySelector('[data-filter-brand]');
+    const model = document.querySelector('[data-filter-model]');
+    const placeholderText = {
+        subcategory: 'Pilih subkategori',
+        model: 'Pilih model',
+    };
+    const replaceOptions = (select, dataKey, selectedValue) => {
+        if (!select) return;
+        if (!select.dataset.originalOptions) {
+            select.dataset.originalOptions = JSON.stringify(
+                [...select.options].slice(1).map((option) => ({
+                    value: option.value,
+                    text: option.textContent,
+                    data: option.dataset[dataKey],
+                }))
+            );
+            select.dataset.currentValue = select.value;
+        }
+        const originalValue = select.value || select.dataset.currentValue;
+        const options = JSON.parse(select.dataset.originalOptions);
+        select.replaceChildren();
+        select.add(new Option(placeholderText[dataKey === 'category' ? 'subcategory' : 'model'] || 'Pilih opsi', '', true));
+        options
+            .filter((option) => String(option.data) === String(selectedValue))
+            .forEach((option) => select.add(new Option(option.text, option.value)));
+        if ([...select.options].some((option) => option.value === originalValue)) {
+            select.value = originalValue;
+        } else {
+            select.value = '';
+        }
+        select.dataset.currentValue = select.value;
+    };
+    const updateSubcategories = () => replaceOptions(subcategory, 'category', category?.value || '');
+    const updateModels = () => replaceOptions(model, 'brand', brand?.value || '');
+    category?.addEventListener('change', updateSubcategories);
+    brand?.addEventListener('change', updateModels);
+    updateSubcategories();
+    updateModels();
+})();
+</script>
+</body>
+</html>
