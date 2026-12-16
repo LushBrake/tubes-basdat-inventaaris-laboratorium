@@ -21,11 +21,12 @@ if ($category > 0) {
     $params['category'] = $category;
 }
 
-$sql = 'SELECT b.id_barang, b.kode_inventaris, b.nama_barang, b.nomor_seri, b.tanggal_perolehan,
-               k.nama_kategori, m.nama_merek, mo.nama_model, ko.nama_kondisi, st.nama_status,
+$sql = 'SELECT b.id_barang, b.kode_inventaris, b.nama_barang, b.nomor_seri, b.tanggal_perolehan, b.gambar,
+               k.nama_kategori, s.nama_subkategori, m.nama_merek, mo.nama_model, ko.nama_kondisi, st.nama_status,
                lo.nama_lokasi, r.nama_ruangan, lab.nama_laboratorium
         FROM barang b
         JOIN kategori_barang k ON k.id_kategori = b.id_kategori
+        JOIN subkategori_barang s ON s.id_subkategori = b.id_subkategori
         JOIN merek m ON m.id_merek = b.id_merek
         JOIN model_barang mo ON mo.id_model = b.id_model
         JOIN kondisi_barang ko ON ko.id_kondisi = b.id_kondisi
@@ -45,6 +46,25 @@ $categories = $pdo->query('SELECT id_kategori, nama_kategori FROM kategori_baran
 $totalItems = (int) $pdo->query('SELECT COUNT(*) FROM barang')->fetchColumn();
 $availableItems = (int) $pdo->query("SELECT COUNT(*) FROM barang b JOIN status_barang s ON s.id_status = b.id_status WHERE s.nama_status = 'Aktif'")->fetchColumn();
 $totalCategories = (int) $pdo->query('SELECT COUNT(DISTINCT id_kategori) FROM barang')->fetchColumn();
+$categoryImages = [
+    'Komputer' => 'computer.svg',
+    'Perangkat Input' => 'input.svg',
+    'Perangkat Output' => 'output.svg',
+    'Jaringan' => 'network.svg',
+    'Audio Visual' => 'audio-visual.svg',
+];
+$itemImages = [
+    'Desktop' => 'computer.svg',
+    'Laptop' => 'computer.svg',
+    'Keyboard' => 'input.svg',
+    'Mouse' => 'input.svg',
+    'Monitor' => 'output.svg',
+    'Printer' => 'output.svg',
+    'Router' => 'network.svg',
+    'Switch' => 'network.svg',
+    'Proyektor' => 'audio-visual.svg',
+    'Speaker' => 'audio-visual.svg',
+];
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -52,7 +72,10 @@ $totalCategories = (int) $pdo->query('SELECT COUNT(DISTINCT id_kategori) FROM ba
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Inventaris Laboratorium</title>
-    <link rel="stylesheet" href="style.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css?v=<?= filemtime(__DIR__ . '/style.css') ?>">
 </head>
 <body>
 <header class="topbar">
@@ -109,7 +132,10 @@ $totalCategories = (int) $pdo->query('SELECT COUNT(DISTINCT id_kategori) FROM ba
             <div class="inventory-grid">
                 <?php foreach ($items as $item): ?>
                     <article class="inventory-card">
-                        <div class="item-visual"><span class="item-initial"><?= e(mb_strtoupper(mb_substr($item['nama_barang'], 0, 1, 'UTF-8'), 'UTF-8')) ?></span><span class="category-pill"><?= e($item['nama_kategori']) ?></span></div>
+                        <div class="item-visual">
+                            <img class="category-image" src="<?= e($item['gambar'] !== null && $item['gambar'] !== '' ? 'uploads/items/' . $item['gambar'] : 'assets/categories/' . ($itemImages[$item['nama_subkategori']] ?? $categoryImages[$item['nama_kategori']] ?? 'computer.svg')) ?>" alt="<?= e($item['gambar'] !== null && $item['gambar'] !== '' ? 'Foto ' . $item['nama_barang'] : 'Ilustrasi ' . $item['nama_subkategori']) ?>" loading="lazy">
+                            <span class="category-pill"><?= e($item['nama_kategori']) ?></span>
+                        </div>
                         <div class="item-content">
                             <div class="item-code"><?= e($item['kode_inventaris']) ?></div>
                             <h3><?= e($item['nama_barang']) ?></h3>

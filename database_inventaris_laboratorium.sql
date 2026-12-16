@@ -222,6 +222,7 @@ CREATE TABLE barang (
  id_status INT NOT NULL,
  kode_inventaris VARCHAR(40) NOT NULL UNIQUE,
  nama_barang VARCHAR(120) NOT NULL,
+ gambar VARCHAR(255) DEFAULT NULL,
  nomor_seri VARCHAR(80),
  tanggal_perolehan DATE NOT NULL,
  nilai_perolehan DECIMAL(14,2) NOT NULL DEFAULT 0,
