@@ -3,9 +3,7 @@
 -- Jalankan satu kali melalui phpMyAdmin > Import.
 -- Seluruh tabel menggunakan InnoDB agar foreign key dapat diterapkan.
 
-CREATE DATABASE IF NOT EXISTS db_inventaris_laboratorium
  CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
-USE db_inventaris_laboratorium;
 
 SET NAMES utf8mb4;
 SET FOREIGN_KEY_CHECKS = 0;
