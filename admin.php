@@ -127,22 +127,67 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $error = 'ID barang tidak valid.';
         } else {
             try {
-                $imageQuery = $pdo->prepare('SELECT gambar FROM barang WHERE id_barang = :id');
+                $pdo->beginTransaction();
+                $imageQuery = $pdo->prepare('SELECT gambar FROM barang WHERE id_barang = :id FOR UPDATE');
                 $imageQuery->execute(['id' => $deleteId]);
-                $imageToDelete = $imageQuery->fetchColumn();
+                $item = $imageQuery->fetch();
+                if (!$item) {
+                    $pdo->rollBack();
+                    $_SESSION['flash'] = 'Barang tidak ditemukan.';
+                    redirect('admin.php');
+                }
+
+                $maintenanceQuery = $pdo->prepare(
+                    'SELECT id_perawatan FROM perawatan
+                     WHERE id_barang = :item_id
+                        OR id_kerusakan IN (SELECT id_kerusakan FROM kerusakan WHERE id_barang = :damage_item_id)'
+                );
+                $maintenanceQuery->execute(['item_id' => $deleteId, 'damage_item_id' => $deleteId]);
+                $maintenanceIds = array_map('intval', $maintenanceQuery->fetchAll(PDO::FETCH_COLUMN));
+                if ($maintenanceIds) {
+                    $placeholders = [];
+                    $maintenanceParams = [];
+                    foreach ($maintenanceIds as $index => $maintenanceId) {
+                        $placeholder = ':maintenance_' . $index;
+                        $placeholders[] = $placeholder;
+                        $maintenanceParams[$placeholder] = $maintenanceId;
+                    }
+                    $maintenanceList = implode(', ', $placeholders);
+                    $deleteParts = $pdo->prepare('DELETE FROM perawatan_suku_cadang WHERE id_perawatan IN (' . $maintenanceList . ')');
+                    $deleteParts->execute($maintenanceParams);
+                    $deleteMaintenance = $pdo->prepare('DELETE FROM perawatan WHERE id_perawatan IN (' . $maintenanceList . ')');
+                    $deleteMaintenance->execute($maintenanceParams);
+                }
+
+                $dependentTables = [
+                    'detail_pengadaan',
+                    'detail_pemeriksaan',
+                    'kerusakan',
+                    'garansi',
+                    'dokumen_barang',
+                    'foto_barang',
+                    'mutasi_barang',
+                    'riwayat_status',
+                    'barang_komponen',
+                ];
+                foreach ($dependentTables as $table) {
+                    $deleteRelated = $pdo->prepare('DELETE FROM ' . $table . ' WHERE id_barang = :id');
+                    $deleteRelated->execute(['id' => $deleteId]);
+                }
+
                 $delete = $pdo->prepare('DELETE FROM barang WHERE id_barang = :id');
                 $delete->execute(['id' => $deleteId]);
-                if ($delete->rowCount()) {
-                    $_SESSION['flash'] = delete_item_image(is_string($imageToDelete) ? $imageToDelete : null)
-                        ? 'Barang berhasil dihapus.'
-                        : 'Barang berhasil dihapus, tetapi foto lama gagal dihapus dari penyimpanan.';
-                } else {
-                    $_SESSION['flash'] = 'Barang tidak ditemukan.';
-                }
+                $pdo->commit();
+                $_SESSION['flash'] = delete_item_image(is_string($item['gambar']) ? $item['gambar'] : null)
+                    ? 'Barang beserta detail dan riwayat terkait berhasil dihapus.'
+                    : 'Barang berhasil dihapus, tetapi foto lama gagal dihapus dari penyimpanan.';
                 redirect('admin.php');
             } catch (PDOException $exception) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
                 if ($exception->getCode() === '23000') {
-                    $error = 'Barang tidak dapat dihapus karena masih terhubung dengan data pengadaan, perawatan, atau riwayat. Hapus data terkait terlebih dahulu.';
+                    $error = 'Barang belum bisa dihapus karena masih terhubung dengan data lain. Tidak ada perubahan yang disimpan.';
                 } else {
                     $error = 'Barang gagal dihapus karena terjadi kesalahan database.';
                 }
@@ -420,7 +465,7 @@ $value = static function (string $key, mixed $fallback = '') use ($editing): str
             <div class="panel-heading"><div><h2>Daftar barang</h2><p><?= count($items) ?> barang terdaftar dalam sistem</p></div><span class="table-badge">SEMUA BARANG</span></div>
             <div class="table-wrap"><table><thead><tr><th>Barang</th><th>Kode inventaris</th><th>Kategori & merek</th><th>Kondisi</th><th>Status</th><th>Aksi</th></tr></thead><tbody>
             <?php foreach ($items as $item): ?>
-                <tr><td><strong><?= e($item['nama_barang']) ?></strong></td><td><span class="code-chip"><?= e($item['kode_inventaris']) ?></span></td><td><?= e($item['nama_kategori']) ?><small class="table-sub"><?= e($item['nama_merek'] . ' ' . $item['nama_model']) ?></small></td><td><?= e($item['nama_kondisi']) ?></td><td><?= e($item['nama_status']) ?></td><td><div class="row-actions"><a class="action-link" href="admin.php?action=edit&id=<?= (int) $item['id_barang'] ?>">Edit</a><form method="post" onsubmit="return confirm('Hapus barang ini?');"><input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>"><input type="hidden" name="form_action" value="delete"><input type="hidden" name="id_barang" value="<?= (int) $item['id_barang'] ?>"><button class="action-link action-danger" type="submit">Hapus</button></form></div></td></tr>
+                <tr><td><strong><?= e($item['nama_barang']) ?></strong></td><td><span class="code-chip"><?= e($item['kode_inventaris']) ?></span></td><td><?= e($item['nama_kategori']) ?><small class="table-sub"><?= e($item['nama_merek'] . ' ' . $item['nama_model']) ?></small></td><td><?= e($item['nama_kondisi']) ?></td><td><?= e($item['nama_status']) ?></td><td><div class="row-actions"><a class="action-link" href="admin.php?action=edit&id=<?= (int) $item['id_barang'] ?>">Edit</a><form method="post" onsubmit="return confirm('Hapus barang ini beserta semua detail pengadaan, pemeriksaan, perawatan, dan riwayat terkait? Header pengadaan dan pemeriksaan tetap disimpan. Tindakan ini tidak dapat dibatalkan.');"><input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>"><input type="hidden" name="form_action" value="delete"><input type="hidden" name="id_barang" value="<?= (int) $item['id_barang'] ?>"><button class="action-link action-danger" type="submit">Hapus</button></form></div></td></tr>
             <?php endforeach; ?>
             <?php if (!$items): ?><tr><td colspan="6" class="table-empty">Belum ada barang. Tambahkan barang pertama Anda.</td></tr><?php endif; ?>
             </tbody></table></div>

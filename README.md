@@ -31,5 +31,5 @@ Untuk pemakaian nyata, ganti `password_hash` admin melalui PHP `password_hash()`
 - Katalog publik inventaris, pencarian, dan filter kategori.
 - Login khusus admin dan logout.
 - Admin dapat menambah, mengedit, dan menghapus barang.
-- Penghapusan barang yang masih direferensikan oleh pengadaan, perawatan, atau riwayat ditolak oleh foreign key database.
+- Penghapusan barang akan menghapus detail dan riwayat yang khusus terkait dengan barang tersebut dalam satu transaksi; header pengadaan dan pemeriksaan tetap disimpan. Konfirmasi sebelum menghapus karena detail terkait tidak dapat dipulihkan.
 - Form memvalidasi kecocokan subkategori dengan kategori dan model dengan merek.
